@@ -1,16 +1,16 @@
 {
-  "generated_at": "2026-11-22T20:08:19.306778+00:00",
-  "week_ending": "2026-11-22",
-  "summary": "David is currently at 226.4 lbs, bringing his total progress to 88.6 lbs down from his starting weight. Activity remained strong with an average of 3,856 daily steps and 7.2 hours of nightly sleep supporting healthy recovery. Pacing is on track at 1.0 lbs/week\u2014continue prioritizing protein intake and hydration to protect lean muscle into the upcoming week.",
+  "generated_at": "2026-11-29T21:08:39.584651+00:00",
+  "week_ending": "2026-11-29",
+  "summary": "David is currently at 226.2 lbs, bringing his total progress to 88.8 lbs down from his starting weight. Activity remained strong with an average of 5,274 daily steps and 6.5 hours of nightly sleep supporting healthy recovery. Pacing is on track at 1.0 lbs/week\u2014continue prioritizing protein intake and hydration to protect lean muscle into the upcoming week.",
   "stats": {
-    "days_with_readings": 12,
-    "latest_weight": 226.4,
-    "total_lost_from_start": 88.6,
+    "days_with_readings": 11,
+    "latest_weight": 226.2,
+    "total_lost_from_start": 88.8,
     "change_last_14d": -2.0,
     "rate_lbs_per_week": 1.0,
-    "avg_weight": 226.5,
-    "avg_steps_7d": 3856,
-    "avg_sleep_hrs_7d": 7.2,
-    "avg_resting_hr_7d": 67
+    "avg_weight": 226.8,
+    "avg_steps_7d": 5274,
+    "avg_sleep_hrs_7d": 6.5,
+    "avg_resting_hr_7d": 65
   }
 }
