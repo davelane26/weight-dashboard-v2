@@ -13,10 +13,10 @@ jobs:
 
     steps:
       - name: Checkout repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -30,6 +30,7 @@ jobs:
           GARMIN_SESSION: ${{ secrets.GARMIN_SESSION }}
           GARMIN_EMAIL: ${{ secrets.GARMIN_EMAIL }}
           GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
+          GH_PAT: ${{ secrets.GH_PAT }}
           WORKER_URL: https://glucose-relay.djtwo6.workers.dev
           API_SECRET: ${{ secrets.API_SECRET }}
           API_SECRET_V2: ${{ secrets.API_SECRET_V2 }}

@@ -5,9 +5,12 @@ using the modern python-garminconnect package (v0.3.x) with native curl_cffi aut
 """
 
 import base64
+import hashlib
 import json
 import logging
 import os
+import shutil
+import subprocess
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -130,6 +133,184 @@ def _decode_env_token(raw_token: str) -> str | None:
         pass
 
     return raw
+
+
+DEFAULT_GITHUB_REPO = "davelane26/weight-dashboard-v2"
+
+
+def save_tokens(
+    client: Garmin,
+    tokenstore_dir: Path | str | None = None,
+) -> str | None:
+    """Persist the client's latest (possibly refreshed) session tokens to disk.
+
+    Returns the serialized JSON token string, or None if unavailable.
+    """
+    if tokenstore_dir:
+        p = Path(tokenstore_dir)
+        token_file = p if p.suffix == ".json" else p / "garmin_tokens.json"
+    else:
+        token_file = TOKEN_FILE
+
+    token_json: str | None = None
+    try:
+        if hasattr(client, "client") and hasattr(client.client, "dumps"):
+            token_json = client.client.dumps().strip()
+    except Exception as e:
+        logger.debug("Could not dump client tokens: %s", e)
+
+    if not token_json and token_file.is_file():
+        token_json = token_file.read_text(encoding="utf-8").strip()
+
+    if not token_json:
+        return None
+
+    try:
+        token_file.parent.mkdir(parents=True, exist_ok=True)
+        existing = token_file.read_text(encoding="utf-8").strip() if token_file.is_file() else ""
+        if token_json != existing:
+            token_file.write_text(token_json, encoding="utf-8")
+            logger.info("Saved refreshed Garmin session tokens to %s", token_file.name)
+    except Exception as e:
+        logger.warning("Failed to save Garmin session tokens locally: %s", e)
+
+    return token_json
+
+
+def sync_tokens_to_github_secrets(
+    token_json: str,
+    repo: str | None = None,
+    force: bool = False,
+) -> bool:
+    """Push refreshed Garmin tokens to GitHub Actions secrets when they change.
+
+    Supports two paths:
+      1. GitHub API with PyNaCl using GH_PAT / GARMIN_SECRETS_PAT env var (or .github_token) — works in CI & locally.
+      2. Local `gh` CLI (`gh secret set`) — works automatically on local scheduled syncs with zero PAT setup.
+
+    Never fails the sync if credentials/network aren't available.
+    """
+    raw = (token_json or "").strip()
+    if not raw:
+        return False
+
+    repo = repo or os.environ.get("GITHUB_REPOSITORY") or DEFAULT_GITHUB_REPO
+    token_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    in_ci = os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
+    hash_file = TOKEN_DIR / ".last_pushed_sha256"
+
+    if not force:
+        if in_ci:
+            env_token = os.environ.get("GARMIN_TOKENS") or os.environ.get("GARMIN_SESSION") or ""
+            decoded_env = (_decode_env_token(env_token) or "").strip() if env_token else ""
+            if decoded_env and hashlib.sha256(decoded_env.encode("utf-8")).hexdigest() == token_hash:
+                return False
+        else:
+            if hash_file.is_file():
+                try:
+                    if hash_file.read_text(encoding="utf-8").strip() == token_hash:
+                        return False
+                except Exception:
+                    pass
+
+    token_b64 = base64.b64encode(raw.encode("utf-8")).decode("utf-8")
+    pushed = False
+
+    # Path 1: GitHub REST API using PAT (CI or local .github_token)
+    pat = os.environ.get("GH_PAT") or os.environ.get("GARMIN_SECRETS_PAT") or ""
+    if not pat:
+        token_file_gh = Path(__file__).parent.parent / ".github_token"
+        if token_file_gh.is_file():
+            try:
+                for line in token_file_gh.read_text(encoding="utf-8").splitlines():
+                    if line.startswith("GITHUB_TOKEN="):
+                        pat = line.split("=", 1)[1].strip()
+                        break
+            except Exception:
+                pass
+
+    if pat:
+        pushed = _push_secrets_via_api(repo, token_b64, pat)
+
+    # Path 2: Local `gh` CLI fallback (no PAT required)
+    if not pushed and not in_ci:
+        pushed = _push_secrets_via_gh_cli(repo, token_b64)
+
+    if pushed:
+        if not in_ci:
+            try:
+                TOKEN_DIR.mkdir(parents=True, exist_ok=True)
+                hash_file.write_text(token_hash, encoding="utf-8")
+            except Exception:
+                pass
+        logger.info("Synced refreshed Garmin token to GitHub Actions secrets ✓")
+
+    return pushed
+
+
+def _push_secrets_via_api(repo: str, token_b64: str, pat: str) -> bool:
+    """Encrypt and upload GARMIN_TOKENS & GARMIN_SESSION via GitHub Secrets API."""
+    try:
+        from nacl import encoding, public
+        import requests
+
+        headers = {
+            "Authorization": f"Bearer {pat}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "weight-dashboard-garmin",
+        }
+        base = f"https://api.github.com/repos/{repo}"
+        pk_r = requests.get(f"{base}/actions/secrets/public-key", headers=headers, timeout=15)
+        pk_r.raise_for_status()
+        pk = pk_r.json()
+
+        pub_key = public.PublicKey(base64.b64decode(pk["key"]), encoding.RawEncoder)
+        encrypted = base64.b64encode(
+            public.SealedBox(pub_key).encrypt(token_b64.encode("utf-8"))
+        ).decode("utf-8")
+
+        for secret_name in ("GARMIN_TOKENS", "GARMIN_SESSION"):
+            r = requests.put(
+                f"{base}/actions/secrets/{secret_name}",
+                headers=headers,
+                json={"encrypted_value": encrypted, "key_id": pk["key_id"]},
+                timeout=15,
+            )
+            r.raise_for_status()
+        return True
+    except Exception as e:
+        logger.warning("Could not push Garmin token via GitHub API: %s", e)
+        return False
+
+
+def _push_secrets_via_gh_cli(repo: str, token_b64: str) -> bool:
+    """Upload GARMIN_TOKENS & GARMIN_SESSION using the local `gh` CLI."""
+    gh_exe = shutil.which("gh")
+    if not gh_exe and os.name == "nt":
+        candidate = Path(r"C:\Program Files\GitHub CLI\gh.exe")
+        if candidate.is_file():
+            gh_exe = str(candidate)
+    if not gh_exe:
+        return False
+
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    try:
+        for secret_name in ("GARMIN_TOKENS", "GARMIN_SESSION"):
+            res = subprocess.run(
+                [gh_exe, "secret", "set", secret_name, "--repo", repo],
+                input=token_b64,
+                text=True,
+                capture_output=True,
+                timeout=20,
+                creationflags=creationflags,
+            )
+            if res.returncode != 0:
+                logger.warning("gh secret set %s failed: %s", secret_name, (res.stderr or "").strip())
+                return False
+        return True
+    except Exception as e:
+        logger.warning("Could not push Garmin token via gh CLI: %s", e)
+        return False
 
 
 # ── Data Fetching Methods ───────────────────────────────────────────────────

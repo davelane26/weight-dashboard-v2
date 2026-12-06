@@ -42,7 +42,13 @@ if _proxy:
     os.environ.setdefault("HTTP_PROXY", _proxy)
     os.environ.setdefault("HTTPS_PROXY", _proxy)
 
-from garmin_client import get_client, fetch_all_for_day, fetch_history  # noqa: E402
+from garmin_client import (  # noqa: E402
+    get_client,
+    fetch_all_for_day,
+    fetch_history,
+    save_tokens,
+    sync_tokens_to_github_secrets,
+)
 from push_worker import patch_garmin  # noqa: E402
 from firebase_push import push_day, push_latest, push_history  # noqa: E402
 
@@ -125,6 +131,11 @@ def main() -> int:
             logger.info("Pushed %d/%d days to Firebase", count, len(history))
 
         _print_summary(history[-1])
+
+    # Persist refreshed Garmin tokens locally & sync to GitHub Secrets if rotated
+    token_json = save_tokens(client)
+    if token_json and not args.dry_run:
+        sync_tokens_to_github_secrets(token_json)
 
     logger.info("Garmin sync complete! ✓")
     return 0
